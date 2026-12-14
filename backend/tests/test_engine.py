@@ -86,12 +86,12 @@ class TestMandatoryWorkedExamples:
                 (date(2026, 11, 5), "HD"))
         res = compute_cycle(CycleInput(CS, CE, perm(), opening=Balances(usable=D("1.0")), attendance=att))
         s = res.summary
-        assert s.cycle_days == 30 and s.eligible_days == 30
+        assert s.cycle_days == 31 and s.eligible_days == 31
         assert s.opening_usable == D("1.0") and s.accrued == D("1.5")
         assert s.paid_leave_used == D("2.5")
         assert s.lop_days == D("1.0")
         assert s.closing_usable == D("0")
-        assert s.payable_days == D("29")
+        assert s.payable_days == D("30")
         assert s.weekly_offs == 4
         assert ledger_sum(res, "lop") == D("1.0")
 
@@ -103,7 +103,7 @@ class TestMandatoryWorkedExamples:
         assert s.accrued_usable == D("0.5") and s.accrued_locked == D("1.0")
         assert s.paid_leave_used == D("0.5")
         assert s.lop_days == D("1.5")
-        assert s.payable_days == D("28.5")
+        assert s.payable_days == D("29.5")
         assert s.closing_locked == D("1.0")  # untouched
         assert ledger_sum(res, "locked") == D("1.0")
 
@@ -139,7 +139,7 @@ class TestMandatoryWorkedExamples:
         res = compute_cycle(CycleInput(CS, CE, emp))
         s = res.summary
         assert s.eligible_days == 19
-        assert s.accrued == D("1.0")  # 1.5*19/30 = 0.95 -> 1.0
+        assert s.accrued == D("1.0")  # 1.5*19/31 = 0.919 -> 1.0
         assert s.payable_days == D("19")
         assert s.joined_in_cycle
         assert res.days[0].status == "NJ" and res.days[11].status == "NJ" and res.days[12].status == "WO"
@@ -154,12 +154,12 @@ class TestMandatoryWorkedExamples:
         res = compute_cycle(CycleInput(CS, CE, perm(), attendance=att, holidays=hol))
         assert res.summary.holidays == 1
         assert res.summary.lop_days == 0 and res.summary.paid_leave_used == 0
-        assert res.summary.eligible_days == 30 and res.summary.payable_days == 30
+        assert res.summary.eligible_days == 31 and res.summary.payable_days == 31
 
     def test_5b_holiday_auto_filled_without_mark(self):
         res = compute_cycle(CycleInput(CS, CE, perm(), holidays={date(2026, 11, 9): "Diwali"}))
         assert [d.status for d in res.days if d.date == date(2026, 11, 9)] == ["H"]
-        assert res.summary.eligible_days == 30 and res.summary.payable_days == 30 and res.summary.unmarked_days == 26
+        assert res.summary.eligible_days == 31 and res.summary.payable_days == 31 and res.summary.unmarked_days == 26
 
     def test_6_exit_mid_cycle(self):
         emp = perm(exit_date=date(2026, 11, 10))
@@ -169,8 +169,21 @@ class TestMandatoryWorkedExamples:
         assert res.summary.payable_days == 22
         assert res.days[-1].status == "EX"
         assert any("encashment" in r for r in res.remarks)
-        assert res.summary.accrued == D("1.0")  # 1.5*22/30 = 1.1 -> 1.0
+        assert res.summary.accrued == D("1.0")  # 1.5*22/31 = 1.06 -> 1.0
         assert res.summary.closing_usable == D("5.0")
+
+    def test_cycle_length_follows_calendar_days(self):
+        # 20 Oct – 19 Nov includes 31 Oct, so the cycle and a full window are 31 days.
+        thirty_one = compute_cycle(CycleInput(date(2026, 10, 20), date(2026, 11, 19), perm()))
+        assert thirty_one.summary.cycle_days == 31 and thirty_one.summary.eligible_days == 31
+        assert thirty_one.summary.payable_days == 31
+        # 20 Nov – 19 Dec is 30 calendar days, so cycle days and eligible days stay 30.
+        thirty = compute_cycle(CycleInput(date(2026, 11, 20), date(2026, 12, 19), perm()))
+        assert thirty.summary.cycle_days == 30 and thirty.summary.eligible_days == 30
+        assert thirty.summary.payable_days == 30
+        # A cycle that includes the 31st is 31 even when the month itself has 31 days.
+        december = compute_cycle(CycleInput(date(2026, 12, 20), date(2027, 1, 19), perm()))
+        assert december.summary.cycle_days == 31 and december.summary.eligible_days == 31
 
     def test_7_retro_edit_engine_is_deterministic(self):
         """The service-level part (locked cycle blocked, reversal+re-post) lives in test_services.py.
@@ -210,12 +223,12 @@ class TestAccrual:
         assert res.summary.lop_days == D("0.96")
         assert res.summary.closing_usable == D("1.46")
         assert res.summary.accrued == D("1.50")
-        assert res.summary.cycle_days == 30
+        assert res.summary.cycle_days == 31
 
     def test_prorata_rounding_modes(self):
         emp = perm(date_of_joining=date(2026, 11, 1))
         assert compute_cycle(CycleInput(CS, CE, emp, policy=Policy(prorata_rounding="floor_half"))).summary.accrued == D("0.5")
-        assert compute_cycle(CycleInput(CS, CE, emp, policy=Policy(prorata_rounding="none"))).summary.accrued == D("0.95")
+        assert compute_cycle(CycleInput(CS, CE, emp, policy=Policy(prorata_rounding="none"))).summary.accrued == D("0.92")
 
     def test_probation_cumulative_on_accumulates_usable(self):
         emp = prob(date_of_joining=date(2026, 8, 20))
@@ -264,7 +277,7 @@ class TestAccrual:
     def test_joined_and_exited_same_cycle(self):
         emp = perm(date_of_joining=date(2026, 10, 25), exit_date=date(2026, 11, 5))
         res = compute_cycle(CycleInput(CS, CE, emp))
-        assert res.summary.eligible_days == 12 and res.summary.accrued == D("0.5")  # 1.5*12/30 = 0.6 -> 0.5
+        assert res.summary.eligible_days == 12 and res.summary.accrued == D("0.5")  # 0.58 -> 0.5
 
 
 # ---------------------------------------------------------------------------------------------
@@ -278,7 +291,7 @@ class TestDeductions:
     def test_half_day_without_balance_is_half_lop(self):
         res = compute_cycle(CycleInput(CS, CE, perm(), policy=Policy(accrual_timing="end"),
                                        attendance=m((date(2026, 10, 21), "HD"))))
-        assert res.summary.lop_days == D("0.5") and res.summary.payable_days == D("29.5")
+        assert res.summary.lop_days == D("0.5") and res.summary.payable_days == D("30.5")
 
     def test_approved_leave_without_balance_becomes_lop(self):
         att = m((date(2026, 10, 21), "L"), (date(2026, 10, 22), "L"))

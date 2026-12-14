@@ -92,7 +92,7 @@ snapshot).
 
 | Topic | Decision |
 |---|---|
-| Formulae | Eligible = cycle days ∩ employment. **Payable = Eligible − LOP.** Sundays and holidays inside the eligible window are paid days. Salary amounts are out of scope (Accounts). |
+| Formulae | Cycle days = the calendar length of that cycle (31 when the window includes a 31st, otherwise the actual day count such as 30, 29 or 28). Eligible = those cycle days ∩ employment, so a full window equals the cycle length. **Payable = Eligible − LOP.** Sundays and holidays inside the eligible window are paid days. Salary amounts are out of scope (Accounts). |
 | Precision | Days are `DECIMAL(5,2)`; no floats anywhere in the backend; the API emits decimals as fixed 2-dp **strings**. |
 | Accounts role | May only open/download reports for **locked** cycles. |
 

@@ -5,10 +5,10 @@ cycle into a deterministic list of ledger postings plus a pay-days summary. It i
 input always yields the same output, which is what makes recalculation idempotent.
 
 Rules implemented (see DECISIONS.md for the reasoning behind each default):
-* Eligible window = cycle ∩ [date_of_joining, exit_date]. A full calendar window reports
-  eligible days as the fixed 30-day payroll basis (not 28–31 calendar days).
+* Eligible window = cycle ∩ [date_of_joining, exit_date]. Cycle days and full-cycle eligible
+  days are the number of calendar days in that cycle (31 when the window includes a 31st).
 * Accrual: `accrual_per_cycle` credited at start/end of the eligible window (or daily pro-rata).
-  Partial windows (joiners/leavers) are pro-rated by eligible ÷ fixed 30 cycle days and rounded per policy.
+  Partial windows (joiners/leavers) are pro-rated by eligible/cycle days and rounded per policy.
 * Probation: of each accrual, `probation_usable_per_cycle` (pro-rated) is usable, the rest locked.
   Locked balance is released to usable on the confirmation date (PROBATION_RELEASE).
 * Deduction order for A / HD / L: usable → (comp-off if auto-apply) → LOP.
@@ -31,8 +31,6 @@ from app.engine.types import (NON_WORKING_CODES, PRESENT_CODES, Balances, CompOf
 HALF = Decimal("0.5")
 ONE = Decimal("1")
 FULL_LEAVE_CODES = frozenset({"A", "L", "CO"})
-# Payroll basis is always 30 days, even when the calendar window is 28–31 days.
-FIXED_CYCLE_DAYS = 30
 
 
 class _State:
@@ -97,8 +95,7 @@ def compute_cycle(inp: CycleInput) -> CycleResult:
     cs, ce = inp.cycle_start, inp.cycle_end
     if ce < cs:
         raise ValueError("cycle_end before cycle_start")
-    calendar_days = (ce - cs).days + 1
-    cycle_days = FIXED_CYCLE_DAYS
+    cycle_days = (ce - cs).days + 1
     ws = max(cs, emp.date_of_joining)
     we = min(ce, emp.exit_date) if emp.exit_date else ce
 
@@ -116,21 +113,17 @@ def compute_cycle(inp: CycleInput) -> CycleResult:
         summary.closing_usable, summary.closing_locked, summary.closing_comp_off = st.usable, st.locked, st.comp_off
         return CycleResult([], days, summary, Balances(st.usable, st.locked, st.lots), warnings, remarks)
 
-    calendar_eligible = (we - ws).days + 1
-    full_window = calendar_eligible == calendar_days
-    # Full-cycle employees always count as 30 eligible days (same fixed payroll basis as cycle_days).
-    eligible = FIXED_CYCLE_DAYS if full_window else calendar_eligible
+    eligible = (we - ws).days + 1
     summary.eligible_days = eligible
     summary.joined_in_cycle = cs <= emp.date_of_joining <= ce
     summary.exited_in_cycle = bool(emp.exit_date and cs <= emp.exit_date <= ce)
 
     # ---- accrual amounts -------------------------------------------------------------------
-    # Full accrual when employed for the entire calendar window; otherwise pro-rate against 30.
     full = pol.accrual_per_cycle
-    if full_window:
-        total = full
-    elif pol.accrual_timing == "daily":
+    if pol.accrual_timing == "daily":
         total = q2(full * eligible / cycle_days)
+    elif eligible == cycle_days:
+        total = full
     else:
         total = round_days(full * eligible / cycle_days, pol.prorata_rounding)
 
@@ -148,7 +141,7 @@ def compute_cycle(inp: CycleInput) -> CycleResult:
     else:
         usable_part, locked_part = total, D0
     summary.accrued, summary.accrued_usable, summary.accrued_locked = total, usable_part, locked_part
-    accrual_note = "Monthly accrual" if full_window else f"Pro-rata accrual ({eligible}/{cycle_days} days)"
+    accrual_note = "Monthly accrual" if eligible == cycle_days else f"Pro-rata accrual ({eligible}/{cycle_days} days)"
 
     def credit_accrual(on: date) -> None:
         st.usable += usable_part
@@ -198,9 +191,8 @@ def compute_cycle(inp: CycleInput) -> CycleResult:
             credit_accrual(day)
         if pol.accrual_timing == "daily":
             day_index += 1
-            # Progress against calendar employment days so a 31-day window still reaches full accrual.
-            to_date_u = floor2(usable_part * day_index / calendar_eligible)
-            to_date_l = floor2(locked_part * day_index / calendar_eligible)
+            to_date_u = floor2(usable_part * day_index / eligible)
+            to_date_l = floor2(locked_part * day_index / eligible)
             st.usable += to_date_u - accrued_u
             st.locked += to_date_l - accrued_l
             accrued_u, accrued_l = to_date_u, to_date_l
