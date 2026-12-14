@@ -14,7 +14,7 @@ from app.schemas.ops import (
     SyncCollectionIn,
     SyncCollectionOut,
 )
-from app.services import access, attendance_service, collection_attendance_sync, cycle_service
+from app.services import access, attendance_service, collection_attendance_sync, cycle_service, hidden_people
 
 router = APIRouter(prefix="/attendance", tags=["attendance"])
 
@@ -26,7 +26,7 @@ def grid(cycle_id: int | None = None, department_id: int | None = None, employme
     mgr = user.employee_id if user.role_name == access.MANAGER else None
     stmt = employee_repo.filtered(search, department_id, employment_type, status, mgr,
                                   active_between=(cyc.start_date, cyc.end_date)).order_by(Employee.code)
-    emps = list(db.scalars(stmt))
+    emps = hidden_people.visible_employees(list(db.scalars(stmt)))
     out = attendance_service.grid(db, cyc, emps)
     db.commit()
     return out

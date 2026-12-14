@@ -15,8 +15,8 @@ from app.engine.calendar import daterange
 from app.models import (CycleSnapshot, Employee, LeaveLedger, LeaveRequest, RegularizationRequest, ReportRun,
                         SalaryCycle)
 from app.repositories import attendance_repo, employee_repo
-from app.services import attendance_service, audit_service, cycle_service, email_service, policy_service, \
-    recalc_service
+from app.services import attendance_service, audit_service, cycle_service, email_service, hidden_people, \
+    policy_service, recalc_service
 from app.utils import excel_styles as xs
 from app.utils.timeutil import today
 
@@ -71,6 +71,16 @@ def _from_json(row: dict) -> dict:
     return out
 
 
+def _visible_pay_rows(db: Session, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    ids = {r["employee_id"] for r in rows if r.get("employee_id") is not None}
+    current_names = {}
+    if ids:
+        current_names = dict(db.execute(select(Employee.id, Employee.full_name).where(Employee.id.in_(ids))).all())
+    return [r for r in rows
+            if not hidden_people.is_hidden_name(r.get("full_name"))
+            and not hidden_people.is_hidden_name(current_names.get(r.get("employee_id")))]
+
+
 def pay_days_rows(db: Session, cycle: SalaryCycle, employee_ids: list[int] | None = None) -> list[dict[str, Any]]:
     if cycle.status == "locked":
         snaps = list(db.scalars(select(CycleSnapshot).where(CycleSnapshot.cycle_id == cycle.id)))
@@ -78,8 +88,8 @@ def pay_days_rows(db: Session, cycle: SalaryCycle, employee_ids: list[int] | Non
             rows = [_from_json(s.data) for s in snaps]
             if employee_ids is not None:
                 rows = [r for r in rows if r["employee_id"] in set(employee_ids)]
-            return sorted(rows, key=lambda r: r["code"])
-    emps = employee_repo.employed_between(db, cycle.start_date, cycle.end_date)
+            return sorted(_visible_pay_rows(db, rows), key=lambda r: r["code"])
+    emps = hidden_people.visible_employees(employee_repo.employed_between(db, cycle.start_date, cycle.end_date))
     if employee_ids is not None:
         emps = [e for e in emps if e.id in set(employee_ids)]
     ctx = recalc_service.build_context(db, cycle, [e.id for e in emps])
@@ -96,7 +106,7 @@ def totals(rows: list[dict]) -> dict[str, Decimal]:
 def close_checks(db: Session, cycle: SalaryCycle) -> dict[str, Any]:
     t = today()
     upto = min(cycle.end_date, t)
-    emps = employee_repo.employed_between(db, cycle.start_date, cycle.end_date)
+    emps = hidden_people.visible_employees(employee_repo.employed_between(db, cycle.start_date, cycle.end_date))
     hol = attendance_repo.public_holidays(db, cycle.start_date, cycle.end_date)
     marks = {(a.employee_id, a.date) for a in attendance_repo.for_range(db, cycle.start_date, upto, [e.id for e in emps])}
     unmarked = []
@@ -138,10 +148,12 @@ def close_checks(db: Session, cycle: SalaryCycle) -> dict[str, Any]:
         check("unmarked", "All working days marked", unmarked, "warning"),
         check("pending_leave", "No pending leave requests",
               [{"id": r.id, "code": r.employee.code, "full_name": r.employee.full_name,
-                "issue": f"{r.start_date:%d %b} – {r.end_date:%d %b}"} for r in pend_leave], "warning"),
+                "issue": f"{r.start_date:%d %b} – {r.end_date:%d %b}"}
+               for r in pend_leave if not hidden_people.is_hidden_employee(r.employee)], "warning"),
         check("pending_regularization", "No pending attendance corrections",
               [{"id": r.id, "code": r.employee.code, "full_name": r.employee.full_name,
-                "issue": f"{r.date:%d %b}: {r.current_status} → {r.requested_status}"} for r in pend_reg], "warning"),
+                "issue": f"{r.date:%d %b}: {r.current_status} → {r.requested_status}"}
+               for r in pend_reg if not hidden_people.is_hidden_employee(r.employee)], "warning"),
         check("anomalies", "No anomalies", anomalies, "warning"),
     ]
     return {"cycle_id": cycle.id, "status": cycle.status, "checks": checks, "totals": totals(rows),
@@ -198,7 +210,7 @@ def muster_xlsx(db: Session, cycle: SalaryCycle, user) -> bytes:
     wb = xs.new_workbook()
     ws = wb.active
     ws.title = "Muster Roll"
-    emps = employee_repo.employed_between(db, cycle.start_date, cycle.end_date)
+    emps = hidden_people.visible_employees(employee_repo.employed_between(db, cycle.start_date, cycle.end_date))
     grid = attendance_service.grid(db, cycle, emps)
     rows_pd = {r["employee_id"]: r for r in pay_days_rows(db, cycle)}
     days = list(daterange(cycle.start_date, cycle.end_date))
@@ -250,6 +262,8 @@ def leave_register_xlsx(db: Session, cycle: SalaryCycle, user) -> bytes:
             .where(LeaveLedger.entry_date >= cycle.start_date, LeaveLedger.entry_date <= cycle.end_date)
             .order_by(Employee.code, LeaveLedger.entry_date, LeaveLedger.id))
     for led, emp in db.execute(stmt):
+        if hidden_people.is_hidden_employee(emp):
+            continue
         rows.append({"code": emp.code, "full_name": emp.full_name, "entry_date": led.entry_date,
                      "entry_type": led.entry_type.replace("_", " ").title(), "bucket": led.bucket.replace("_", "-"),
                      "amount": Decimal(led.amount), "note": led.note, "reference": led.reference or "",

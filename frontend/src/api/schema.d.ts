@@ -3564,6 +3564,7 @@ export interface operations {
                 page?: number;
                 page_size?: number;
                 sort?: string | null;
+                exclude_hidden?: boolean | null;
             };
             header?: never;
             path?: never;

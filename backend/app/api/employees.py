@@ -14,7 +14,7 @@ from app.repositories.base import paginate
 from app.schemas.common import (DepartmentOut, EmployeeIn, EmployeeOut, EmployeeUpdate, LedgerEntryOut, Lookup,
                                 NamedIn, PageOut, page_out)
 from app.schemas.ops import BulkResultOut, CompOffOut, ConfirmIn, ExitIn
-from app.services import access, attendance_service, audit_service, cycle_service, employee_service
+from app.services import access, attendance_service, audit_service, cycle_service, employee_service, hidden_people
 from app.utils import excel_styles as xs
 from app.utils.timeutil import today
 
@@ -29,7 +29,8 @@ SORTABLE = {"code": Employee.code, "full_name": Employee.full_name, "date_of_joi
 @router.get("", response_model=PageOut[EmployeeOut])
 def list_employees(db: Session = DB, user: User = CurrentUser, search: str | None = None,
                    department_id: int | None = None, employment_type: str | None = None, status: str | None = None,
-                   page: int = 1, page_size: int = Query(25, le=1000), sort: str | None = "code"):
+                   page: int = 1, page_size: int = Query(25, le=1000), sort: str | None = "code",
+                   exclude_hidden: bool = False):
     mgr = None
     if user.role_name == access.MANAGER:
         mgr = user.employee_id or -1
@@ -37,6 +38,18 @@ def list_employees(db: Session = DB, user: User = CurrentUser, search: str | Non
         stmt = employee_repo.base_query().where(Employee.id == (user.employee_id or -1))
         return page_out(paginate(db, stmt, 1, 1), EmployeeOut)
     stmt = employee_repo.filtered(search, department_id, employment_type, status, mgr)
+    if exclude_hidden:
+        sort_key = sort or "code"
+        col = SORTABLE.get(sort_key.lstrip("-"), Employee.code)
+        stmt = stmt.order_by(col.desc() if sort_key.startswith("-") else col.asc())
+        rows = hidden_people.visible_employees(list(db.scalars(stmt)))
+        page = max(1, page)
+        page_size = max(1, min(page_size, 1000))
+        total = len(rows)
+        start = (page - 1) * page_size
+        return {"items": [EmployeeOut.model_validate(i) for i in rows[start:start + page_size]],
+                "total": total, "page": page, "page_size": page_size,
+                "pages": max(1, -(-total // page_size))}
     return page_out(paginate(db, stmt, page, page_size, sort, SORTABLE, Employee.code), EmployeeOut)
 
 

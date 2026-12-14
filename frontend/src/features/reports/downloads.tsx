@@ -81,7 +81,7 @@ export function ReportDownloads({ cycleId }: { cycleId: number }) {
               <p className="text-sm font-medium" id="stmt-label">Employee monthly statement</p>
               <p className="text-xs text-muted-foreground">Attendance, leave movements and pay-days for one person.</p>
               <div className="mt-2 flex flex-col gap-2 sm:flex-row">
-                <EmployeeCombobox value={emp} onChange={setEmp} labelledBy="stmt-label" className="sm:flex-1" />
+                <EmployeeCombobox value={emp} onChange={setEmp} labelledBy="stmt-label" className="sm:flex-1" excludeHidden />
                 <div className="flex gap-1.5">
                   {(["pdf", "xlsx"] as const).map((f) => {
                     const k = `statement.${f}`;
@@ -110,15 +110,16 @@ function useDebounced<T>(value: T, ms = 250) {
 }
 
 /** Server-searched employee combobox (cmdk inside a popover). */
-export function EmployeeCombobox({ value, onChange, labelledBy, className }: {
+export function EmployeeCombobox({ value, onChange, labelledBy, className, excludeHidden }: {
   value: Employee | null; onChange: (e: Employee | null) => void; labelledBy?: string; className?: string;
+  excludeHidden?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
   const [search, setSearch] = React.useState("");
   const q = useDebounced(search.trim());
   const res = useQuery({
-    queryKey: ["report-emp-picker", q], enabled: open, staleTime: 30_000, placeholderData: (p) => p,
-    queryFn: () => unwrap(client.GET("/api/employees", { params: { query: { search: q || undefined, page_size: 20, sort: "full_name" } } })),
+    queryKey: ["report-emp-picker", q, !!excludeHidden], enabled: open, staleTime: 30_000, placeholderData: (p) => p,
+    queryFn: () => unwrap(client.GET("/api/employees", { params: { query: { search: q || undefined, page_size: 20, sort: "full_name", exclude_hidden: excludeHidden || undefined } } })),
   });
   const items = res.data?.items ?? [];
   return (

@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import DB, CurrentUser, HROnly, HRorAccounts, Staff, resolve_employee
 from app.core.errors import Forbidden, NotFound
+from app.services import hidden_people
 from app.models import ReportRun, User
 from app.schemas.ops import EmailReportIn, ReportRunOut
 from app.services import access, cycle_service, dashboard_service, pdf_service, report_service
@@ -52,6 +53,8 @@ def runs(cycle_id: int | None = None, db: Session = DB, _=HRorAccounts):
 def statement(fmt: str = Query("pdf", pattern="^(pdf|xlsx)$"), employee_id: int | None = None,
               cycle_id: int | None = None, db: Session = DB, user: User = CurrentUser):
     emp = resolve_employee(db, user, employee_id)
+    if hidden_people.is_hidden_employee(emp):
+        raise NotFound("Employee not found")
     cyc = cycle_service.get(db, cycle_id) if cycle_id else cycle_service.current(db)
     if fmt == "pdf":
         content = pdf_service.statement_pdf(db, report_service.statement_data(db, emp, cyc), user)

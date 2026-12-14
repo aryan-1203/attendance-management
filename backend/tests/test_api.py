@@ -202,6 +202,47 @@ def test_attachment_download_and_approvals_scope(client, world):
     assert client.get(f"/api/leave/attachments/{name}", headers=other).status_code == 200  # accounts can view employees
 
 
+def test_hidden_people_omitted_from_attendance_and_reports(client, world):
+    h = login(client, "hr@t.io")
+    created = client.post("/api/employees", headers=h, json={
+        "code": "HX1", "full_name": "  Kanishk   Agarwal ", "date_of_joining": "2024-01-01",
+        "employment_type": "permanent"})
+    assert created.status_code == 201, created.text
+    hidden_id = created.json()["id"]
+    other = client.post("/api/employees", headers=h, json={
+        "code": "HX2", "full_name": "Rahul Yadav", "date_of_joining": "2024-01-01",
+        "employment_type": "permanent"})
+    assert other.status_code == 201, other.text
+
+    grid = client.get("/api/attendance/grid", headers=h).json()
+    names = {e["full_name"] for e in grid["employees"]}
+    assert "  Kanishk   Agarwal " not in names and "Rahul Yadav" in names
+    assert all(e["id"] != hidden_id for e in grid["employees"])
+
+    rows = client.get("/api/reports/pay-days", headers=h).json()
+    assert all(r["employee_id"] != hidden_id for r in rows["rows"])
+    assert any(r["full_name"] == "Rahul Yadav" for r in rows["rows"])
+
+    listed = client.get("/api/employees?search=Kanishk", headers=h).json()
+    assert listed["total"] == 1
+    picker = client.get("/api/employees?search=Kanishk&exclude_hidden=true", headers=h).json()
+    assert picker["total"] == 0
+    visible = client.get("/api/employees?search=Rahul%20Yadav&exclude_hidden=true", headers=h).json()
+    assert visible["total"] == 1
+
+    assert client.get(f"/api/reports/statement?fmt=xlsx&employee_id={hidden_id}", headers=h).status_code == 404
+
+    from io import BytesIO
+    from openpyxl import load_workbook
+    muster = client.get("/api/reports/muster-roll.xlsx", headers=h)
+    assert muster.status_code == 200
+    wb = load_workbook(BytesIO(muster.content))
+    muster_names = {row[1].value for row in wb.active.iter_rows(min_row=1) if row[1].value}
+    assert "Kanishk   Agarwal" not in muster_names and not any(
+        isinstance(n, str) and "Kanishk" in n for n in muster_names)
+    assert any(isinstance(n, str) and n == "Rahul Yadav" for n in muster_names)
+
+
 def test_hr_cannot_remove_own_or_last_admin(client, world):
     h = login(client, "hr@t.io")
     me = client.get("/api/auth/me", headers=h).json()
